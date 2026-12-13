@@ -7,8 +7,23 @@ pub enum View {
     Postponed,
 }
 
-pub fn tasks_for<'a>(_view: &View, _lists: &'a [ListFile], _today: NaiveDate) -> Vec<&'a TaskRef> {
-    vec![]
+/// Undone tasks for a view, sorted by priority, then due (none last), then title.
+pub fn tasks_for<'a>(view: &View, lists: &'a [ListFile], today: NaiveDate) -> Vec<&'a TaskRef> {
+    let mut v: Vec<&TaskRef> = lists
+        .iter()
+        .flat_map(|l| &l.tasks)
+        .filter(|r| !r.task.done)
+        .filter(|r| match view {
+            View::List(name) => &r.list == name,
+            View::Today => r.task.due.is_some_and(|d| d <= today),
+            View::Postponed => r.task.postponed >= 10,
+        })
+        .collect();
+    v.sort_by(|a, b| {
+        let key = |r: &TaskRef| (r.task.priority, r.task.due.is_none(), r.task.due, r.task.title.clone());
+        key(a).cmp(&key(b))
+    });
+    v
 }
 
 pub fn count_for(view: &View, lists: &[ListFile], today: NaiveDate) -> usize {
