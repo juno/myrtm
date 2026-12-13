@@ -61,6 +61,16 @@ fn append_line(path: &Path, line: &str) -> Result<(), StoreError> {
     write_atomic(path, &content)
 }
 
+/// Write `new` only if the file still holds `snapshot`; false means someone else edited it.
+/// (A tiny window remains between the re-read and the rename.)
+fn write_if_unchanged(path: &Path, snapshot: &str, new: &str) -> Result<bool, StoreError> {
+    if fs::read_to_string(path)? != snapshot {
+        return Ok(false);
+    }
+    write_atomic(path, new)?;
+    Ok(true)
+}
+
 /// Split on '\n' only, so `join("\n")` restores the file byte for byte
 /// (including whether it ended with a newline).
 fn lines_of(content: &str) -> Vec<&str> {
@@ -100,13 +110,21 @@ impl Store {
         let mut lists = vec![];
         for entry in fs::read_dir(self.root.join("lists"))? {
             let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+            if path.extension().and_then(|e| e.to_str()) != Some("md") || !path.is_file() {
                 continue;
             }
             let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else {
                 continue;
             };
-            let content = fs::read_to_string(&path)?;
+            // Dotfiles (e.g. macOS `._*`) are not lists; neither are non-UTF-8 files.
+            if name.starts_with('.') {
+                continue;
+            }
+            let content = match fs::read_to_string(&path) {
+                Ok(c) => c,
+                Err(e) if e.kind() == ErrorKind::InvalidData => continue,
+                Err(e) => return Err(e.into()),
+            };
             let tasks = lines_of(&content)
                 .into_iter()
                 .filter_map(|l| {
@@ -196,17 +214,22 @@ impl Store {
                 }
                 let finished = Task { completed: Some(completed), list: Some(list.name.clone()), ..task };
                 done_lines.push((completed, finished.to_line()));
-                report.moved += 1;
             }
             if done_lines.is_empty() {
                 continue;
             }
-            // Done file first: a crash before the list rewrite duplicates, never loses.
+            // Edited since our snapshot (e.g. by Claude Code)? Skip; the next sweep retries.
+            if fs::read_to_string(&path)? != content {
+                continue;
+            }
+            // Done file first: a crash or a late race duplicates a done line, never loses a task.
             for (date, line) in &done_lines {
                 let file = self.root.join("done").join(format!("{}.md", date.format("%Y-%m")));
                 append_line(&file, line)?;
             }
-            write_atomic(&path, &out.join("\n"))?;
+            if write_if_unchanged(&path, &content, &out.join("\n"))? {
+                report.moved += done_lines.len();
+            }
         }
         Ok(report)
     }
@@ -343,6 +366,31 @@ mod tests {
         assert_eq!(report.moved, 0);
         assert_eq!(get(&dir, "lists/Work.md"), REGENERATED);
         assert_eq!(get(&dir, "done/2026-12.md"), DONE_LINE);
+    }
+
+    #[test]
+    fn load_and_sweep_ignore_stray_entries() {
+        let (dir, store) = setup();
+        put(&dir, "lists/.foo.md", "- [ ] hidden");
+        fs::write(dir.path().join("lists/._Work.md"), [0xff, 0xfe, 0x00, 0x80]).unwrap();
+        fs::create_dir(dir.path().join("lists/x.md")).unwrap();
+        fs::write(dir.path().join("lists/bad.md"), [0xff, 0xfe]).unwrap();
+        put(&dir, "lists/Work.md", "- [x] b");
+        let names: Vec<String> = store.load().unwrap().into_iter().map(|l| l.name).collect();
+        assert_eq!(names, ["Inbox", "Work"]);
+        assert_eq!(store.sweep(d(2026, 12, 13)).unwrap().moved, 1);
+        assert_eq!(get(&dir, "lists/.foo.md"), "- [ ] hidden");
+    }
+
+    #[test]
+    fn write_if_unchanged_skips_when_file_changed() {
+        let (dir, _store) = setup();
+        let path = dir.path().join("lists/Work.md");
+        fs::write(&path, "edited by claude").unwrap();
+        assert!(!write_if_unchanged(&path, "snapshot", "new").unwrap());
+        assert_eq!(get(&dir, "lists/Work.md"), "edited by claude");
+        assert!(write_if_unchanged(&path, "edited by claude", "new").unwrap());
+        assert_eq!(get(&dir, "lists/Work.md"), "new");
     }
 
     #[test]
