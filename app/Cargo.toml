@@ -1,0 +1,14 @@
+[package]
+name = "myrtm"
+version = "0.1.0"
+edition = "2024"
+# gpui-macros 0.3 uses str::trim_prefix, stabilized in Rust 1.100.0 (RELEASES.md).
+rust-version = "1.100"
+
+[dependencies]
+chrono = "0.4"
+gpui = "0.3"
+# runtime_shaders: compile Metal shaders at startup, so the Xcode Metal toolchain isn't needed to build.
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
+myrtm-core = { path = "../core" }
+notify = "9"
