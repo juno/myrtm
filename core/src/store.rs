@@ -61,6 +61,11 @@ fn append_line(path: &Path, line: &str) -> Result<(), StoreError> {
     write_atomic(path, &content)
 }
 
+/// Read a list file; `None` if it vanished (e.g. Claude moved it) since we listed the directory.
+fn read_opt(path: &Path) -> std::io::Result<Option<String>> {
+    fs::read_to_string(path).map(Some)
+}
+
 /// Write `new` only if the file still holds `snapshot`; false means someone else edited it.
 /// (A tiny window remains between the re-read and the rename.)
 fn write_if_unchanged(path: &Path, snapshot: &str, new: &str) -> Result<bool, StoreError> {
@@ -311,6 +316,25 @@ mod tests {
         new.title = "a2".into();
         assert!(matches!(store.replace(&r, Some(&new)), Err(StoreError::Conflict)));
         assert_eq!(get(&dir, "lists/Work.md"), "- [ ] a 📅 2026-12-20\n- [ ] b\n");
+    }
+
+    #[test]
+    fn read_opt_returns_none_for_vanished_file() {
+        let (dir, _store) = setup();
+        assert_eq!(read_opt(&dir.path().join("lists/Gone.md")).unwrap(), None);
+        put(&dir, "lists/Here.md", "x");
+        assert_eq!(read_opt(&dir.path().join("lists/Here.md")).unwrap(), Some("x".into()));
+    }
+
+    #[test]
+    fn move_conflicts_when_source_line_changed_and_writes_nothing() {
+        let (dir, store) = setup();
+        put(&dir, "lists/Work.md", "- [ ] a\n- [ ] b\n");
+        let r = find(&store, "Work", "- [ ] a");
+        put(&dir, "lists/Work.md", "- [ ] a 📅 2026-12-20\n- [ ] b\n");
+        assert!(matches!(store.move_to(&r, "Inbox"), Err(StoreError::Conflict)));
+        assert_eq!(get(&dir, "lists/Work.md"), "- [ ] a 📅 2026-12-20\n- [ ] b\n");
+        assert_eq!(get(&dir, "lists/Inbox.md"), "");
     }
 
     #[test]

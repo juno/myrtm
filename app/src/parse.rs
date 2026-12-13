@@ -41,6 +41,17 @@ pub fn parse_recurrence_input(s: &str, has_due: bool) -> Result<Option<String>, 
     Ok(Some(r.to_string()))
 }
 
+/// Err if writing `task` as a line would read back as a different task.
+pub fn check_round_trip(_task: &Task) -> Result<(), String> {
+    Ok(())
+}
+
+/// Index of the list `delta` steps from `current` (wrapping); with no current list
+/// (Today / Postponed) forward goes to the first and backward to the last.
+pub fn cycle_index(_current: Option<usize>, _len: usize, _delta: isize) -> Option<usize> {
+    None
+}
+
 /// A new title. Rejects text that would read back as metadata (`#tag`, `📅 …`, `postponed:` …).
 pub fn parse_title_input(s: &str) -> Result<String, String> {
     let title = s.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -99,6 +110,27 @@ mod tests {
         assert!(parse_title_input("a postponed:3").is_err());
         assert_eq!(parse_title_input("  a  b "), Ok("a b".into()));
         assert!(parse_title_input("").is_err());
+    }
+
+    #[test]
+    fn smart_add_titles_that_read_back_as_metadata_are_rejected() {
+        let today = d(2026, 12, 13);
+        for bad in ["buy 📅 2026-01-01", "x postponed:3", "y list:Work"] {
+            let task = myrtm_core::smart_add::parse_smart_add(bad, today).unwrap();
+            assert!(check_round_trip(&task).is_err(), "{bad}");
+        }
+        let ok = myrtm_core::smart_add::parse_smart_add("buy milk ^tomorrow #home !1", today).unwrap();
+        assert_eq!(check_round_trip(&ok), Ok(()));
+    }
+
+    #[test]
+    fn cycle_index_wraps() {
+        assert_eq!(cycle_index(Some(0), 3, 1), Some(1));
+        assert_eq!(cycle_index(Some(2), 3, 1), Some(0));
+        assert_eq!(cycle_index(Some(0), 3, -1), Some(2));
+        assert_eq!(cycle_index(None, 3, 1), Some(0));
+        assert_eq!(cycle_index(None, 3, -1), Some(2));
+        assert_eq!(cycle_index(Some(0), 0, 1), None);
     }
 
     #[test]
