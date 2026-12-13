@@ -2,6 +2,7 @@
 
 use chrono::{Days, NaiveDate};
 use myrtm_core::recurrence::Recurrence;
+use myrtm_core::task::{Priority, Task, parse_line};
 
 /// `YYYY-MM-DD` / `today` / `tomorrow`; empty means "no due date".
 pub fn parse_due_input(s: &str, today: NaiveDate) -> Result<Option<NaiveDate>, String> {
@@ -42,8 +43,25 @@ pub fn parse_recurrence_input(s: &str, has_due: bool) -> Result<Option<String>, 
 
 /// A new title. Rejects text that would read back as metadata (`#tag`, `📅 …`, `postponed:` …).
 pub fn parse_title_input(s: &str) -> Result<String, String> {
-    let _ = s;
-    Ok(String::new())
+    let title = s.split_whitespace().collect::<Vec<_>>().join(" ");
+    if title.is_empty() {
+        return Err("タイトルが空です".into());
+    }
+    let task = Task {
+        done: false,
+        title: title.clone(),
+        priority: Priority::None,
+        due: None,
+        recurrence: None,
+        tags: vec![],
+        postponed: 0,
+        completed: None,
+        list: None,
+    };
+    if parse_line(&task.to_line()) != Some(task) {
+        return Err("タイトルに #タグ や 📅 などの記号は入れられません（s や d で変更してね）".into());
+    }
+    Ok(title)
 }
 
 #[cfg(test)]

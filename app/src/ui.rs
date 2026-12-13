@@ -1,5 +1,5 @@
 use crate::input::{self, TextInput};
-use crate::parse::{parse_due_input, parse_recurrence_input, parse_tags_input};
+use crate::parse::{parse_due_input, parse_recurrence_input, parse_tags_input, parse_title_input};
 use crate::watch;
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -322,10 +322,7 @@ impl Root {
                 Task { due, ..t.clone() }
             }
             Edit::Tags => Task { tags: parse_tags_input(text), ..t.clone() },
-            Edit::Title => match text.trim() {
-                "" => return Err("タイトルが空です".into()),
-                title => Task { title: title.into(), ..t.clone() },
-            },
+            Edit::Title => Task { title: parse_title_input(text)?, ..t.clone() },
             Edit::Recurrence => Task { recurrence: parse_recurrence_input(text, t.due.is_some())?, ..t.clone() },
             Edit::Move => return self.write(cx, |s| s.move_to(r, text.trim())),
             Edit::Add => unreachable!("handled above"),
