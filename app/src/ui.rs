@@ -1,23 +1,63 @@
+use crate::input::{self, TextInput};
+use crate::parse::{parse_due_input, parse_recurrence_input, parse_tags_input};
 use crate::watch;
 use chrono::{Local, NaiveDate};
 use gpui::{
-    Action, App, Context, FocusHandle, Hsla, KeyBinding, ScrollHandle, SharedString, Window,
+    Action, App, Context, Entity, FocusHandle, Hsla, KeyBinding, ScrollHandle, SharedString, Window,
     actions, div, prelude::*, px, rgb,
 };
-use myrtm_core::store::{ListFile, Store, TaskRef};
-use myrtm_core::task::Priority;
+use myrtm_core::ops::postpone;
+use myrtm_core::smart_add::{SmartAddError, parse_smart_add};
+use myrtm_core::store::{ListFile, Store, StoreError, TaskRef};
+use myrtm_core::task::{Priority, Task};
 use myrtm_core::view::{View, count_for, tasks_for};
 use notify::RecommendedWatcher;
 use std::path::Path;
 
-actions!(myrtm, [Next, Prev, GoToday, GoPostponed, Quit]);
+actions!(
+    myrtm,
+    [
+        Next, Prev, GoToday, GoPostponed, Quit, Complete, Postpone, DeleteTask, Confirm, Cancel
+    ]
+);
 
 /// `g 1`..`g 9`: jump to the n-th list (0-based index).
 #[derive(Clone, PartialEq, Action)]
 #[action(namespace = myrtm, no_json)]
 pub struct GoList(pub usize);
 
+/// `1`..`4`: set the selected task's priority.
+#[derive(Clone, PartialEq, Action)]
+#[action(namespace = myrtm, no_json)]
+pub struct SetPriority(pub Priority);
+
+/// `t` `d` `s` `r` `f` `m`: open the input box for that purpose.
+#[derive(Clone, Copy, PartialEq, Action)]
+#[action(namespace = myrtm, no_json)]
+pub enum Edit {
+    Add,
+    Due,
+    Tags,
+    Title,
+    Recurrence,
+    Move,
+}
+
+impl Edit {
+    fn label(self) -> &'static str {
+        match self {
+            Edit::Add => "追加",
+            Edit::Due => "期限",
+            Edit::Tags => "タグ",
+            Edit::Title => "タイトル",
+            Edit::Recurrence => "繰り返し",
+            Edit::Move => "移動先",
+        }
+    }
+}
+
 const CONTEXT: &str = "Root";
+const CONFLICT: &str = "ファイルが外部で変更されたので読み直しました";
 
 pub fn bind_keys(cx: &mut App) {
     let ctx = Some(CONTEXT);
@@ -28,11 +68,37 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("g p", GoPostponed, ctx),
         KeyBinding::new("q", Quit, ctx),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("t", Edit::Add, ctx),
+        KeyBinding::new("d", Edit::Due, ctx),
+        KeyBinding::new("s", Edit::Tags, ctx),
+        KeyBinding::new("r", Edit::Title, ctx),
+        KeyBinding::new("f", Edit::Recurrence, ctx),
+        KeyBinding::new("m", Edit::Move, ctx),
+        KeyBinding::new("c", Complete, ctx),
+        KeyBinding::new("p", Postpone, ctx),
+        KeyBinding::new("1", SetPriority(Priority::P1), ctx),
+        KeyBinding::new("2", SetPriority(Priority::P2), ctx),
+        KeyBinding::new("3", SetPriority(Priority::P3), ctx),
+        KeyBinding::new("4", SetPriority(Priority::None), ctx),
+        KeyBinding::new("delete", DeleteTask, ctx),
+        KeyBinding::new("backspace", DeleteTask, ctx),
+        KeyBinding::new("enter", Confirm, Some(input::CONTEXT)),
+        KeyBinding::new("escape", Cancel, Some(input::CONTEXT)),
     ];
     const GO: [&str; 9] = ["g 1", "g 2", "g 3", "g 4", "g 5", "g 6", "g 7", "g 8", "g 9"];
     keys.extend(GO.iter().enumerate().map(|(i, k)| KeyBinding::new(k, GoList(i), ctx)));
     cx.bind_keys(keys);
+    input::bind_keys(cx);
     cx.on_action(|_: &Quit, cx| cx.quit());
+}
+
+fn smart_add_error(e: SmartAddError) -> String {
+    match e {
+        SmartAddError::EmptyTitle => "タイトルが空です".into(),
+        SmartAddError::BadDate(d) => format!("日付が読めません: {d}"),
+        SmartAddError::UnknownRecurrence(r) => format!("繰り返しが読めません: {r}"),
+        SmartAddError::RecurrenceWithoutDue => "繰り返しには期限が必要です".into(),
+    }
 }
 
 fn today() -> NaiveDate {
@@ -47,6 +113,11 @@ pub struct Root {
     pub warnings: Vec<String>,
     pub focus: FocusHandle,
     scroll: ScrollHandle,
+    input: Entity<TextInput>,
+    /// The open input box: its purpose and the task it edits (captured when it opened).
+    editing: Option<(Edit, Option<TaskRef>)>,
+    /// Input error or the conflict notice, shown at the bottom.
+    message: Option<String>,
     _watcher: Option<RecommendedWatcher>,
 }
 
@@ -60,6 +131,9 @@ impl Root {
             warnings: vec![],
             focus: cx.focus_handle(),
             scroll: ScrollHandle::new(),
+            input: cx.new(TextInput::new),
+            editing: None,
+            message: None,
             _watcher: None,
         };
         root.reload(cx);
@@ -134,6 +208,130 @@ impl Root {
             self.show(View::List(name), cx);
         }
     }
+
+    fn selected_ref(&self) -> Option<TaskRef> {
+        let r = self.visible().get(self.selected).copied()?;
+        Some(TaskRef { list: r.list.clone(), line: r.line.clone(), task: r.task.clone() })
+    }
+
+    /// Write, then reload. A conflict has written nothing: it reloads and shows the notice.
+    fn write(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&Store) -> Result<(), StoreError>) -> Result<(), String> {
+        let res = f(&self.store);
+        self.reload(cx);
+        match res {
+            Ok(()) => Ok(()),
+            Err(StoreError::Conflict) => {
+                self.message = Some(CONFLICT.into());
+                Ok(())
+            }
+            Err(StoreError::NoSuchList(name)) => Err(format!("リスト「{name}」はありません")),
+            Err(e) => Err(format!("書き込みに失敗: {e:?}")),
+        }
+    }
+
+    /// Replace the selected task (or delete it with `None`).
+    fn replace_selected(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&Task) -> Option<Task>) {
+        self.message = None;
+        let Some(r) = self.selected_ref() else { return };
+        let new = f(&r.task);
+        if let Err(e) = self.write(cx, |s| s.replace(&r, new.as_ref())) {
+            self.message = Some(e);
+        }
+    }
+
+    fn complete(&mut self, _: &Complete, _: &mut Window, cx: &mut Context<Self>) {
+        // reload sweeps it into done/ (and spawns the next one if it recurs).
+        self.replace_selected(cx, |t| Some(Task { done: true, ..t.clone() }));
+    }
+
+    fn postpone(&mut self, _: &Postpone, _: &mut Window, cx: &mut Context<Self>) {
+        self.replace_selected(cx, |t| Some(postpone(t, today())));
+    }
+
+    fn set_priority(&mut self, a: &SetPriority, _: &mut Window, cx: &mut Context<Self>) {
+        self.replace_selected(cx, |t| Some(Task { priority: a.0, ..t.clone() }));
+    }
+
+    fn delete_task(&mut self, _: &DeleteTask, _: &mut Window, cx: &mut Context<Self>) {
+        self.replace_selected(cx, |_| None);
+    }
+
+    fn open_input(&mut self, edit: &Edit, window: &mut Window, cx: &mut Context<Self>) {
+        let target = self.selected_ref();
+        let initial = match (edit, &target) {
+            (Edit::Add, _) => String::new(),
+            (_, None) => return,
+            (Edit::Due, Some(r)) => r.task.due.map(|d| d.to_string()).unwrap_or_default(),
+            (Edit::Tags, Some(r)) => r.task.tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join(" "),
+            (Edit::Title, Some(r)) => r.task.title.clone(),
+            (Edit::Recurrence, Some(r)) => r.task.recurrence.clone().unwrap_or_default(),
+            (Edit::Move, Some(_)) => String::new(),
+        };
+        self.message = None;
+        self.editing = Some((*edit, target));
+        self.input.update(cx, |i, cx| i.set_text(&initial, cx));
+        window.focus(&self.input.read(cx).focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn close_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        self.input.update(cx, |i, cx| i.set_text("", cx));
+        window.focus(&self.focus.clone(), cx);
+        cx.notify();
+    }
+
+    fn cancel(&mut self, _: &Cancel, window: &mut Window, cx: &mut Context<Self>) {
+        self.message = None;
+        self.close_input(window, cx);
+    }
+
+    /// Enter: apply the input. On error, show it and keep the input as typed.
+    fn confirm(&mut self, _: &Confirm, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((edit, target)) = self.editing.take() else { return };
+        let text = self.input.read(cx).text().to_string();
+        self.message = None;
+        match self.submit(edit, target.as_ref(), &text, cx) {
+            Ok(()) => self.close_input(window, cx),
+            Err(e) => {
+                self.message = Some(e);
+                self.editing = Some((edit, target));
+                cx.notify();
+            }
+        }
+    }
+
+    fn submit(&mut self, edit: Edit, target: Option<&TaskRef>, text: &str, cx: &mut Context<Self>) -> Result<(), String> {
+        let today = today();
+        if edit == Edit::Add {
+            let task = parse_smart_add(text, today).map_err(smart_add_error)?;
+            let list = match &self.view {
+                View::List(name) => name.clone(),
+                _ => "Inbox".into(),
+            };
+            return self.write(cx, |s| s.add(&list, &task));
+        }
+        let Some(r) = target else { return Ok(()) };
+        let t = &r.task;
+        let new = match edit {
+            Edit::Due => {
+                let due = parse_due_input(text, today)?;
+                if due.is_none() && t.recurrence.is_some() {
+                    return Err("繰り返しには期限が必要です".into());
+                }
+                Task { due, ..t.clone() }
+            }
+            Edit::Tags => Task { tags: parse_tags_input(text), ..t.clone() },
+            Edit::Title => match text.trim() {
+                "" => return Err("タイトルが空です".into()),
+                title => Task { title: title.into(), ..t.clone() },
+            },
+            Edit::Recurrence => Task { recurrence: parse_recurrence_input(text, t.due.is_some())?, ..t.clone() },
+            Edit::Move => return self.write(cx, |s| s.move_to(r, text.trim())),
+            Edit::Add => unreachable!("handled above"),
+        };
+        self.write(cx, |s| s.replace(r, Some(&new)))
+    }
 }
 
 fn view_title(view: &View) -> String {
@@ -206,7 +404,23 @@ impl Render for Root {
             sidebar_row(view_title(&v), count_for(&v, &self.lists, today), self.view == v)
         });
 
-        div()
+        // The input box sits outside the `Root` key context, so task keys can't fire while typing.
+        let bottom = div()
+            .when_some(self.editing.as_ref(), |d, (edit, _)| {
+                d.child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .border_t_1()
+                        .border_color(rgb(0x333333))
+                        .child(div().text_color(rgb(DIM)).child(edit.label()))
+                        .child(self.input.clone()),
+                )
+            })
+            .when_some(self.message.clone(), |d, m| d.child(div().px_2().py_1().text_color(rgb(0xffd479)).child(m)));
+        let main = div()
             .key_context(CONTEXT)
             .track_focus(&self.focus)
             .on_action(cx.listener(Self::next))
@@ -214,11 +428,14 @@ impl Render for Root {
             .on_action(cx.listener(Self::go_today))
             .on_action(cx.listener(Self::go_postponed))
             .on_action(cx.listener(Self::go_list))
-            .size_full()
+            .on_action(cx.listener(Self::open_input))
+            .on_action(cx.listener(Self::complete))
+            .on_action(cx.listener(Self::postpone))
+            .on_action(cx.listener(Self::set_priority))
+            .on_action(cx.listener(Self::delete_task))
+            .flex_1()
+            .min_h_0()
             .flex()
-            .bg(rgb(0x1e1e1e))
-            .text_color(rgb(FG))
-            .text_sm()
             .child(
                 div()
                     .w(px(200.))
@@ -257,6 +474,17 @@ impl Render for Root {
                                 tasks.iter().enumerate().map(|(i, r)| task_row(r, today, i == self.selected)),
                             ),
                     ),
-            )
+            );
+        div()
+            .on_action(cx.listener(Self::confirm))
+            .on_action(cx.listener(Self::cancel))
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x1e1e1e))
+            .text_color(rgb(FG))
+            .text_sm()
+            .child(main)
+            .child(bottom)
     }
 }

@@ -1,24 +1,43 @@
 //! Pure parsing of the input box's text for the edit keys (`d`, `s`, `f`).
 
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
+use myrtm_core::recurrence::Recurrence;
 
 /// `YYYY-MM-DD` / `today` / `tomorrow`; empty means "no due date".
 pub fn parse_due_input(s: &str, today: NaiveDate) -> Result<Option<NaiveDate>, String> {
-    let _ = (s, today);
-    Ok(None)
+    match s.trim() {
+        "" => Ok(None),
+        "today" => Ok(Some(today)),
+        "tomorrow" => Ok(Some(today + Days::new(1))),
+        s => s
+            .parse()
+            .map(Some)
+            .map_err(|_| format!("日付が読めません: {s}（YYYY-MM-DD / today / tomorrow）")),
+    }
 }
 
 /// Space-separated tags, each with or without a leading `#`.
+/// All-digit tags are dropped: `#12` would read back as title text.
 pub fn parse_tags_input(s: &str) -> Vec<String> {
-    let _ = s;
-    vec![]
+    s.split_whitespace()
+        .map(|t| t.strip_prefix('#').unwrap_or(t))
+        .filter(|t| t.chars().any(|c| !c.is_ascii_digit()))
+        .map(String::from)
+        .collect()
 }
 
 /// Empty clears the recurrence; otherwise it must parse and the task needs a due date.
 /// Returns the normalized rule.
 pub fn parse_recurrence_input(s: &str, has_due: bool) -> Result<Option<String>, String> {
-    let _ = (s, has_due);
-    Ok(None)
+    let s = s.trim();
+    if s.is_empty() {
+        return Ok(None);
+    }
+    let r = Recurrence::parse(s).ok_or(format!("繰り返しが読めません: {s}"))?;
+    if !has_due {
+        return Err("繰り返しには期限が必要です".into());
+    }
+    Ok(Some(r.to_string()))
 }
 
 #[cfg(test)]
