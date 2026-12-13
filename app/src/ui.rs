@@ -1,5 +1,5 @@
 use crate::input::{self, TextInput};
-use crate::parse::{parse_due_input, parse_recurrence_input, parse_tags_input, parse_title_input};
+use crate::parse::{check_round_trip, cycle_index, parse_due_input, parse_recurrence_input, parse_tags_input, parse_title_input};
 use crate::watch;
 use chrono::{Local, NaiveDate};
 use gpui::{
@@ -17,7 +17,7 @@ use std::path::Path;
 actions!(
     myrtm,
     [
-        Next, Prev, GoToday, GoPostponed, Quit, Complete, Postpone, DeleteTask, Confirm, Cancel
+        Next, Prev, GoToday, GoPostponed, NextList, PrevList, Quit, Complete, Postpone, DeleteTask, Confirm, Cancel
     ]
 );
 
@@ -66,6 +66,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("k", Prev, ctx),
         KeyBinding::new("g t", GoToday, ctx),
         KeyBinding::new("g p", GoPostponed, ctx),
+        KeyBinding::new("g ]", NextList, ctx),
+        KeyBinding::new("g [", PrevList, ctx),
         KeyBinding::new("q", Quit, ctx),
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("t", Edit::Add, ctx),
@@ -203,6 +205,21 @@ impl Root {
         self.show(View::Postponed, cx);
     }
 
+    fn cycle_list(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let cur = self.lists.iter().position(|l| self.view == View::List(l.name.clone()));
+        if let Some(i) = cycle_index(cur, self.lists.len(), delta) {
+            self.show(View::List(self.lists[i].name.clone()), cx);
+        }
+    }
+
+    fn next_list(&mut self, _: &NextList, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_list(1, cx);
+    }
+
+    fn prev_list(&mut self, _: &PrevList, _: &mut Window, cx: &mut Context<Self>) {
+        self.cycle_list(-1, cx);
+    }
+
     fn go_list(&mut self, a: &GoList, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(name) = self.lists.get(a.0).map(|l| l.name.clone()) {
             self.show(View::List(name), cx);
@@ -305,6 +322,7 @@ impl Root {
         let today = today();
         if edit == Edit::Add {
             let task = parse_smart_add(text, today).map_err(smart_add_error)?;
+            check_round_trip(&task)?;
             let list = match &self.view {
                 View::List(name) => name.clone(),
                 _ => "Inbox".into(),
@@ -425,6 +443,8 @@ impl Render for Root {
             .on_action(cx.listener(Self::go_today))
             .on_action(cx.listener(Self::go_postponed))
             .on_action(cx.listener(Self::go_list))
+            .on_action(cx.listener(Self::next_list))
+            .on_action(cx.listener(Self::prev_list))
             .on_action(cx.listener(Self::open_input))
             .on_action(cx.listener(Self::complete))
             .on_action(cx.listener(Self::postpone))

@@ -9,10 +9,9 @@ use std::time::Duration;
 /// The returned watcher must be kept alive.
 pub fn start(dir: &Path, cx: &mut Context<Root>) -> notify::Result<RecommendedWatcher> {
     let (tx, rx) = mpsc::channel();
-    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if res.is_ok() {
-            let _ = tx.send(());
-        }
+    let mut watcher = notify::recommended_watcher(move |_res: notify::Result<notify::Event>| {
+        // Err means lost events (overflow); reload on it too.
+        let _ = tx.send(());
     })?;
     watcher.watch(dir, RecursiveMode::Recursive)?;
     // ponytail: polls every 200ms and coalesces whatever arrived; a burst split across

@@ -63,13 +63,17 @@ fn append_line(path: &Path, line: &str) -> Result<(), StoreError> {
 
 /// Read a list file; `None` if it vanished (e.g. Claude moved it) since we listed the directory.
 fn read_opt(path: &Path) -> std::io::Result<Option<String>> {
-    fs::read_to_string(path).map(Some)
+    match fs::read_to_string(path) {
+        Ok(c) => Ok(Some(c)),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e),
+    }
 }
 
 /// Write `new` only if the file still holds `snapshot`; false means someone else edited it.
 /// (A tiny window remains between the re-read and the rename.)
 fn write_if_unchanged(path: &Path, snapshot: &str, new: &str) -> Result<bool, StoreError> {
-    if fs::read_to_string(path)? != snapshot {
+    if read_opt(path)?.as_deref() != Some(snapshot) {
         return Ok(false);
     }
     write_atomic(path, new)?;
@@ -125,8 +129,9 @@ impl Store {
             if name.starts_with('.') {
                 continue;
             }
-            let content = match fs::read_to_string(&path) {
-                Ok(c) => c,
+            let content = match read_opt(&path) {
+                Ok(Some(c)) => c,
+                Ok(None) => continue,
                 Err(e) if e.kind() == ErrorKind::InvalidData => continue,
                 Err(e) => return Err(e.into()),
             };
@@ -181,7 +186,7 @@ impl Store {
         let mut report = SweepReport { moved: 0, warnings: vec![] };
         for list in self.load()? {
             let path = self.list_path(&list.name)?;
-            let content = fs::read_to_string(&path)?;
+            let Some(content) = read_opt(&path)? else { continue };
             let mut out: Vec<String> = vec![];
             let mut done_lines: Vec<(NaiveDate, String)> = vec![];
             for line in lines_of(&content) {
@@ -224,7 +229,7 @@ impl Store {
                 continue;
             }
             // Edited since our snapshot (e.g. by Claude Code)? Skip; the next sweep retries.
-            if fs::read_to_string(&path)? != content {
+            if read_opt(&path)?.as_deref() != Some(content.as_str()) {
                 continue;
             }
             // Done file first: a crash or a late race duplicates a done line, never loses a task.

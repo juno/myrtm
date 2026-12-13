@@ -42,14 +42,24 @@ pub fn parse_recurrence_input(s: &str, has_due: bool) -> Result<Option<String>, 
 }
 
 /// Err if writing `task` as a line would read back as a different task.
-pub fn check_round_trip(_task: &Task) -> Result<(), String> {
+pub fn check_round_trip(task: &Task) -> Result<(), String> {
+    if parse_line(&task.to_line()).as_ref() != Some(task) {
+        return Err("タイトルに #タグ や 📅 などの記号は入れられません（s や d で変更してね）".into());
+    }
     Ok(())
 }
 
 /// Index of the list `delta` steps from `current` (wrapping); with no current list
 /// (Today / Postponed) forward goes to the first and backward to the last.
-pub fn cycle_index(_current: Option<usize>, _len: usize, _delta: isize) -> Option<usize> {
-    None
+pub fn cycle_index(current: Option<usize>, len: usize, delta: isize) -> Option<usize> {
+    if len == 0 {
+        return None;
+    }
+    Some(match current {
+        Some(c) => (c as isize + delta).rem_euclid(len as isize) as usize,
+        None if delta >= 0 => 0,
+        None => len - 1,
+    })
 }
 
 /// A new title. Rejects text that would read back as metadata (`#tag`, `📅 …`, `postponed:` …).
@@ -69,9 +79,7 @@ pub fn parse_title_input(s: &str) -> Result<String, String> {
         completed: None,
         list: None,
     };
-    if parse_line(&task.to_line()) != Some(task) {
-        return Err("タイトルに #タグ や 📅 などの記号は入れられません（s や d で変更してね）".into());
-    }
+    check_round_trip(&task)?;
     Ok(title)
 }
 
