@@ -6,5 +6,6 @@ edition = "2024"
 [dependencies]
 chrono = "0.4"
 gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders"] }
 myrtm-core = { path = "../core" }
 notify = "9"

@@ -1,6 +1,7 @@
 use crate::store::{ListFile, TaskRef};
 use chrono::NaiveDate;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
     List(String),
     Today,
