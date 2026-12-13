@@ -1,9 +1,12 @@
-use crate::task::Task;
+use crate::agents_md::AGENTS_MD;
+use crate::recurrence::Recurrence;
+use crate::task::{Task, parse_line};
 use chrono::NaiveDate;
-use std::path::PathBuf;
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
 
 pub struct Store {
-    #[allow(dead_code)]
     root: PathBuf,
 }
 
@@ -36,27 +39,176 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+/// Write via a temp file in the same directory, then rename.
+fn write_atomic(path: &Path, content: &str) -> Result<(), StoreError> {
+    let tmp = path.with_extension("tmp");
+    fs::write(&tmp, content)?;
+    fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// Append one line, keeping whatever is already in the file (and ensuring a final newline).
+fn append_line(path: &Path, line: &str) -> Result<(), StoreError> {
+    let mut content = fs::read_to_string(path).or_else(|e| match e.kind() {
+        ErrorKind::NotFound => Ok(String::new()),
+        _ => Err(e),
+    })?;
+    if !content.is_empty() && !content.ends_with('\n') {
+        content.push('\n');
+    }
+    content.push_str(line);
+    content.push('\n');
+    write_atomic(path, &content)
+}
+
+/// Split on '\n' only, so `join("\n")` restores the file byte for byte
+/// (including whether it ended with a newline).
+fn lines_of(content: &str) -> Vec<&str> {
+    content.split('\n').collect()
+}
+
 impl Store {
     pub fn open(root: impl Into<PathBuf>) -> Result<Store, StoreError> {
         let root = root.into();
-        std::fs::create_dir_all(root.join("lists"))?;
-        std::fs::create_dir_all(root.join("done"))?;
-        Ok(Store { root })
+        fs::create_dir_all(root.join("lists"))?;
+        fs::create_dir_all(root.join("done"))?;
+        let store = Store { root };
+        let inbox = store.list_path("Inbox")?;
+        if !inbox.exists() {
+            fs::write(inbox, "")?;
+        }
+        let agents = store.root.join("AGENTS.md");
+        if !agents.exists() {
+            fs::write(agents, AGENTS_MD)?;
+        }
+        Ok(store)
     }
+
+    fn list_path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        if name.is_empty() || name.contains(['/', '\\']) || name.starts_with('.') {
+            return Err(StoreError::NoSuchList(name.to_string()));
+        }
+        Ok(self.root.join("lists").join(format!("{name}.md")))
+    }
+
+    fn existing_list_path(&self, name: &str) -> Result<PathBuf, StoreError> {
+        let p = self.list_path(name)?;
+        if p.is_file() { Ok(p) } else { Err(StoreError::NoSuchList(name.to_string())) }
+    }
+
     pub fn load(&self) -> Result<Vec<ListFile>, StoreError> {
-        Ok(vec![])
+        let mut lists = vec![];
+        for entry in fs::read_dir(self.root.join("lists"))? {
+            let path = entry?.path();
+            if path.extension().and_then(|e| e.to_str()) != Some("md") {
+                continue;
+            }
+            let Some(name) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else {
+                continue;
+            };
+            let content = fs::read_to_string(&path)?;
+            let tasks = lines_of(&content)
+                .into_iter()
+                .filter_map(|l| {
+                    Some(TaskRef { list: name.clone(), line: l.to_string(), task: parse_line(l)? })
+                })
+                .collect();
+            lists.push(ListFile { name, tasks });
+        }
+        lists.sort_by(|a, b| (a.name != "Inbox", &a.name).cmp(&(b.name != "Inbox", &b.name)));
+        Ok(lists)
     }
-    pub fn add(&self, _list: &str, _task: &Task) -> Result<(), StoreError> {
-        Ok(())
+
+    pub fn add(&self, list: &str, task: &Task) -> Result<(), StoreError> {
+        append_line(&self.existing_list_path(list)?, &task.to_line())
     }
-    pub fn replace(&self, _r: &TaskRef, _new: Option<&Task>) -> Result<(), StoreError> {
-        Ok(())
+
+    /// Rewrite the file with the first line equal to `r.line` replaced (or removed).
+    fn rewrite_line(&self, r: &TaskRef, new: Option<&str>) -> Result<(), StoreError> {
+        let path = self.existing_list_path(&r.list)?;
+        let content = fs::read_to_string(&path)?;
+        let mut lines = lines_of(&content);
+        let i = lines.iter().position(|l| *l == r.line).ok_or(StoreError::Conflict)?;
+        match new {
+            Some(n) => lines[i] = n,
+            None => {
+                lines.remove(i);
+            }
+        }
+        write_atomic(&path, &lines.join("\n"))
     }
-    pub fn move_to(&self, _r: &TaskRef, _to_list: &str) -> Result<(), StoreError> {
-        Ok(())
+
+    pub fn replace(&self, r: &TaskRef, new: Option<&Task>) -> Result<(), StoreError> {
+        self.rewrite_line(r, new.map(Task::to_line).as_deref())
     }
-    pub fn sweep(&self, _today: NaiveDate) -> Result<SweepReport, StoreError> {
-        Ok(SweepReport { moved: 0, warnings: vec![] })
+
+    pub fn move_to(&self, r: &TaskRef, to_list: &str) -> Result<(), StoreError> {
+        let target = self.existing_list_path(to_list)?;
+        // Check the source line first so a conflict writes nothing.
+        let src = fs::read_to_string(self.existing_list_path(&r.list)?)?;
+        if !lines_of(&src).contains(&r.line.as_str()) {
+            return Err(StoreError::Conflict);
+        }
+        // Append before removing: a crash in between duplicates the line instead of losing it.
+        append_line(&target, &r.line)?;
+        self.rewrite_line(r, None)
+    }
+
+    pub fn sweep(&self, today: NaiveDate) -> Result<SweepReport, StoreError> {
+        let mut report = SweepReport { moved: 0, warnings: vec![] };
+        for list in self.load()? {
+            let path = self.list_path(&list.name)?;
+            let content = fs::read_to_string(&path)?;
+            let mut out: Vec<String> = vec![];
+            let mut done_lines: Vec<(NaiveDate, String)> = vec![];
+            for line in lines_of(&content) {
+                let Some(task) = parse_line(line).filter(|t| t.done) else {
+                    out.push(line.to_string());
+                    continue;
+                };
+                let next = match (&task.recurrence, task.due) {
+                    (None, _) => None,
+                    (Some(rule), due) => match (Recurrence::parse(rule), due) {
+                        (Some(rec), Some(due)) => Some(rec.next_after(due)),
+                        _ => {
+                            report.warnings.push(format!(
+                                "{}: 「{}」の次の回を計算できないため、完了のまま残しました",
+                                list.name, task.title
+                            ));
+                            out.push(line.to_string());
+                            continue;
+                        }
+                    },
+                };
+                let completed = task.completed.unwrap_or(today);
+                if let Some(due) = next {
+                    out.push(
+                        Task {
+                            done: false,
+                            due: Some(due),
+                            postponed: 0,
+                            completed: None,
+                            list: None,
+                            ..task.clone()
+                        }
+                        .to_line(),
+                    );
+                }
+                let finished = Task { completed: Some(completed), list: Some(list.name.clone()), ..task };
+                done_lines.push((completed, finished.to_line()));
+                report.moved += 1;
+            }
+            if done_lines.is_empty() {
+                continue;
+            }
+            // Done file first: a crash before the list rewrite duplicates, never loses.
+            for (date, line) in &done_lines {
+                let file = self.root.join("done").join(format!("{}.md", date.format("%Y-%m")));
+                append_line(&file, line)?;
+            }
+            write_atomic(&path, &out.join("\n"))?;
+        }
+        Ok(report)
     }
 }
 
