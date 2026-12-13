@@ -17,10 +17,11 @@ impl Recurrence {
         let n = |x: &str| x.parse::<u32>().ok().filter(|&n| n > 0);
         match t.as_slice() {
             ["every", "day"] => Some(Recurrence::EveryNDays(1)),
-            ["every", k, "days"] => n(k).map(Recurrence::EveryNDays),
+            // Intervals are capped so `next_after` can never overflow chrono's date range.
+            ["every", k, "days"] => n(k).filter(|&n| n <= 3650).map(Recurrence::EveryNDays),
             ["every", "weekday"] => Some(Recurrence::Weekdays),
             ["every", "week", "on", w] => w.parse().ok().map(Recurrence::Weekly),
-            ["every", k, "weeks" | "week"] => n(k).map(Recurrence::EveryNWeeks),
+            ["every", k, "weeks" | "week"] => n(k).filter(|&n| n <= 520).map(Recurrence::EveryNWeeks),
             ["every", "month", "on", "the", o] => {
                 let digits = o.trim_end_matches(char::is_alphabetic);
                 let suffix = &o[digits.len()..];
@@ -128,7 +129,12 @@ mod tests {
 
     #[test]
     fn rejects_unsupported() {
-        for s in ["every 2 months", "every month on the 32nd", "every 0 days", "daily", ""] {
+        assert_eq!(Recurrence::parse("every 3650 days"), Some(EveryNDays(3650)));
+        assert_eq!(Recurrence::parse("every 520 weeks"), Some(EveryNWeeks(520)));
+        for s in [
+            "every 2 months", "every month on the 32nd", "every 0 days", "daily", "",
+            "every 3651 days", "every 4294967295 days", "every 521 weeks",
+        ] {
             assert_eq!(Recurrence::parse(s), None, "{s}");
         }
     }
