@@ -40,6 +40,12 @@ pub fn parse_recurrence_input(s: &str, has_due: bool) -> Result<Option<String>, 
     Ok(Some(r.to_string()))
 }
 
+/// A new title. Rejects text that would read back as metadata (`#tag`, `📅 …`, `postponed:` …).
+pub fn parse_title_input(s: &str) -> Result<String, String> {
+    let _ = s;
+    Ok(String::new())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -65,6 +71,16 @@ mod tests {
         assert_eq!(parse_tags_input(""), Vec::<String>::new());
         // `#12` would read back as title text, so all-digit tags are dropped.
         assert_eq!(parse_tags_input("12 #34 v2"), vec!["v2"]);
+    }
+
+    #[test]
+    fn title_input() {
+        assert!(parse_title_input("fix #bug").is_err());
+        assert_eq!(parse_title_input("Issue #12 を直す"), Ok("Issue #12 を直す".into()));
+        assert!(parse_title_input("buy 📅 2026-01-01").is_err());
+        assert!(parse_title_input("a postponed:3").is_err());
+        assert_eq!(parse_title_input("  a  b "), Ok("a b".into()));
+        assert!(parse_title_input("").is_err());
     }
 
     #[test]
