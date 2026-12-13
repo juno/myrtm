@@ -73,6 +73,7 @@ impl Root {
     /// Sweep finished tasks, re-read all lists, keep the selection in range, redraw.
     pub fn reload(&mut self, cx: &mut Context<Self>) {
         let today = today();
+        let was = self.visible().get(self.selected).map(|r| (r.list.clone(), r.line.clone()));
         self.warnings.clear();
         match self.store.sweep(today) {
             Ok(report) => self.warnings = report.warnings,
@@ -87,7 +88,11 @@ impl Root {
         {
             self.view = View::List("Inbox".into());
         }
-        self.select(self.selected);
+        // Keep the same task selected if it still exists; otherwise stay at the same index.
+        let same = was.and_then(|(list, line)| {
+            self.visible().iter().position(|r| r.list == list && r.line == line)
+        });
+        self.select(same.unwrap_or(self.selected));
         cx.notify();
     }
 
