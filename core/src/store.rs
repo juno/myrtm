@@ -404,4 +404,42 @@ mod tests {
         assert_eq!(get(&dir, "lists/Work.md"), content);
         assert_eq!(get(&dir, "done/2026-12.md"), "");
     }
+
+    /// Every file under the data dir with its bytes and mtime.
+    fn snapshot(dir: &TempDir) -> Vec<(PathBuf, Vec<u8>, std::time::SystemTime)> {
+        let mut out = vec![];
+        for sub in ["", "lists", "done"] {
+            for e in fs::read_dir(dir.path().join(sub)).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_file() {
+                    out.push((p.clone(), fs::read(&p).unwrap(), fs::metadata(&p).unwrap().modified().unwrap()));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    #[test]
+    fn sweep_without_finished_tasks_writes_nothing() {
+        let (dir, store) = setup();
+        put(&dir, "lists/Work.md", "- [ ] a\n# メモ\n");
+        put(&dir, "lists/Home.md", "- [x] y 🔁 every day\n");
+        put(&dir, "done/2026-12.md", "- [x] old ✅ 2026-12-01 list:Work\n");
+        let before = snapshot(&dir);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        store.sweep(d(2026, 12, 13)).unwrap();
+        store.load().unwrap();
+        assert_eq!(snapshot(&dir), before);
+    }
+
+    #[test]
+    fn sweep_repeats_warning_while_task_stays() {
+        let (dir, store) = setup();
+        put(&dir, "lists/Work.md", "- [x] y 🔁 every day\n");
+        let first = store.sweep(d(2026, 12, 13)).unwrap().warnings;
+        let second = store.sweep(d(2026, 12, 13)).unwrap().warnings;
+        assert_eq!(first.len(), 1);
+        assert_eq!(second, first);
+    }
 }
