@@ -1,4 +1,4 @@
-use chrono::{NaiveDate, Weekday};
+use chrono::{Datelike, Days, Months, NaiveDate, Weekday};
 use std::fmt;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,18 +11,97 @@ pub enum Recurrence {
 }
 
 impl Recurrence {
-    pub fn parse(_s: &str) -> Option<Recurrence> {
-        None
+    pub fn parse(s: &str) -> Option<Recurrence> {
+        let s = s.to_lowercase();
+        let t: Vec<&str> = s.split_whitespace().collect();
+        let n = |x: &str| x.parse::<u32>().ok().filter(|&n| n > 0);
+        match t.as_slice() {
+            ["every", "day"] => Some(Recurrence::EveryNDays(1)),
+            ["every", k, "days"] => n(k).map(Recurrence::EveryNDays),
+            ["every", "weekday"] => Some(Recurrence::Weekdays),
+            ["every", "week", "on", w] => w.parse().ok().map(Recurrence::Weekly),
+            ["every", k, "weeks" | "week"] => n(k).map(Recurrence::EveryNWeeks),
+            ["every", "month", "on", "the", o] => {
+                let digits = o.trim_end_matches(char::is_alphabetic);
+                let suffix = &o[digits.len()..];
+                if !["st", "nd", "rd", "th"].contains(&suffix) {
+                    return None;
+                }
+                n(digits).filter(|&d| d <= 31).map(Recurrence::Monthly)
+            }
+            _ => None,
+        }
     }
 
     pub fn next_after(&self, due: NaiveDate) -> NaiveDate {
-        due
+        match *self {
+            Recurrence::EveryNDays(n) => due + Days::new(n.into()),
+            Recurrence::EveryNWeeks(n) => due + Days::new(7 * u64::from(n)),
+            Recurrence::Weekdays => {
+                let skip = match due.weekday() {
+                    Weekday::Fri => 3,
+                    Weekday::Sat => 2,
+                    _ => 1,
+                };
+                due + Days::new(skip)
+            }
+            Recurrence::Weekly(w) => {
+                let ahead = (w.num_days_from_monday() + 6 - due.weekday().num_days_from_monday()) % 7 + 1;
+                due + Days::new(ahead.into())
+            }
+            Recurrence::Monthly(n) => {
+                let this = clamped(due.year(), due.month(), n);
+                if this > due {
+                    this
+                } else {
+                    let first_next = due.with_day(1).unwrap() + Months::new(1);
+                    clamped(first_next.year(), first_next.month(), n)
+                }
+            }
+        }
     }
+}
+
+/// `day` of the given month, clamped to the month's last day.
+fn clamped(year: i32, month: u32, day: u32) -> NaiveDate {
+    (28..=31)
+        .rev()
+        .find_map(|last| NaiveDate::from_ymd_opt(year, month, last))
+        .map(|end| end.with_day(day.min(end.day())).unwrap())
+        .unwrap()
 }
 
 impl fmt::Display for Recurrence {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "")
+        match *self {
+            Recurrence::EveryNDays(1) => write!(f, "every day"),
+            Recurrence::EveryNDays(n) => write!(f, "every {n} days"),
+            Recurrence::Weekdays => write!(f, "every weekday"),
+            Recurrence::Weekly(w) => write!(f, "every week on {}", weekday_name(w)),
+            Recurrence::Monthly(n) => {
+                let suffix = match (n % 10, n % 100) {
+                    (_, 11..=13) => "th",
+                    (1, _) => "st",
+                    (2, _) => "nd",
+                    (3, _) => "rd",
+                    _ => "th",
+                };
+                write!(f, "every month on the {n}{suffix}")
+            }
+            Recurrence::EveryNWeeks(n) => write!(f, "every {n} weeks"),
+        }
+    }
+}
+
+fn weekday_name(w: Weekday) -> &'static str {
+    match w {
+        Weekday::Mon => "Monday",
+        Weekday::Tue => "Tuesday",
+        Weekday::Wed => "Wednesday",
+        Weekday::Thu => "Thursday",
+        Weekday::Fri => "Friday",
+        Weekday::Sat => "Saturday",
+        Weekday::Sun => "Sunday",
     }
 }
 
