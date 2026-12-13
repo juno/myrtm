@@ -1,5 +1,6 @@
+use crate::recurrence::Recurrence;
 use crate::task::{Priority, Task};
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum SmartAddError {
@@ -10,8 +11,61 @@ pub enum SmartAddError {
 }
 
 pub fn parse_smart_add(input: &str, today: NaiveDate) -> Result<Task, SmartAddError> {
-    let _ = (input, today);
-    Err(SmartAddError::EmptyTitle)
+    let is_marker = |t: &str| t.starts_with(['!', '^', '#']);
+    let toks: Vec<&str> = input.split_whitespace().collect();
+    let mut task = Task {
+        done: false,
+        title: String::new(),
+        priority: Priority::None,
+        due: None,
+        recurrence: None,
+        tags: vec![],
+        postponed: 0,
+        completed: None,
+        list: None,
+    };
+    let mut title: Vec<&str> = vec![];
+    let mut i = 0;
+    while i < toks.len() {
+        let tok = toks[i];
+        i += 1;
+        if let Some(rule) = tok.strip_prefix('*') {
+            // The rule runs up to the next `!` `^` `#` token.
+            let mut words: Vec<&str> = Some(rule).filter(|r| !r.is_empty()).into_iter().collect();
+            while i < toks.len() && !is_marker(toks[i]) {
+                words.push(toks[i]);
+                i += 1;
+            }
+            let rule = words.join(" ");
+            let r = Recurrence::parse(&rule).ok_or(SmartAddError::UnknownRecurrence(rule))?;
+            task.recurrence = Some(r.to_string());
+        } else if let Some(date) = tok.strip_prefix('^') {
+            task.due = Some(match date {
+                "today" => today,
+                "tomorrow" => today + Days::new(1),
+                _ => date.parse().map_err(|_| SmartAddError::BadDate(date.into()))?,
+            });
+        } else if let Some(p) = match tok {
+            "!1" => Some(Priority::P1),
+            "!2" => Some(Priority::P2),
+            "!3" => Some(Priority::P3),
+            _ => None,
+        } {
+            task.priority = p;
+        } else if let Some(tag) = tok.strip_prefix('#').filter(|t| !t.is_empty()) {
+            task.tags.push(tag.into());
+        } else {
+            title.push(tok);
+        }
+    }
+    if title.is_empty() {
+        return Err(SmartAddError::EmptyTitle);
+    }
+    if task.recurrence.is_some() && task.due.is_none() {
+        return Err(SmartAddError::RecurrenceWithoutDue);
+    }
+    task.title = title.join(" ");
+    Ok(task)
 }
 
 #[cfg(test)]

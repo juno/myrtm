@@ -1,9 +1,13 @@
 use crate::task::Task;
-use chrono::NaiveDate;
+use chrono::{Days, NaiveDate};
 
+/// Push the due date back one day (or to tomorrow if there is none) and bump the counter.
 pub fn postpone(task: &Task, today: NaiveDate) -> Task {
-    let _ = today;
-    task.clone()
+    Task {
+        due: Some(task.due.unwrap_or(today) + Days::new(1)),
+        postponed: task.postponed + 1,
+        ..task.clone()
+    }
 }
 
 #[cfg(test)]
