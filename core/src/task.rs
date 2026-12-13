@@ -31,7 +31,7 @@ fn priority_of(tok: &str) -> Option<Priority> {
 }
 
 /// `#` followed by at least one non-digit char (so `#12` stays in the title).
-fn tag_of(tok: &str) -> Option<&str> {
+pub(crate) fn tag_of(tok: &str) -> Option<&str> {
     let name = tok.strip_prefix('#')?;
     name.chars().any(|c| !c.is_ascii_digit()).then_some(name)
 }

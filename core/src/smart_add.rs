@@ -1,5 +1,5 @@
 use crate::recurrence::Recurrence;
-use crate::task::{Priority, Task};
+use crate::task::{tag_of, Priority, Task};
 use chrono::{Days, NaiveDate};
 
 #[derive(Debug, PartialEq, Eq)]
@@ -11,7 +11,7 @@ pub enum SmartAddError {
 }
 
 pub fn parse_smart_add(input: &str, today: NaiveDate) -> Result<Task, SmartAddError> {
-    let is_marker = |t: &str| t.starts_with(['!', '^', '#']);
+    let is_marker = |t: &str| t.starts_with(['!', '^']) || tag_of(t).is_some();
     let toks: Vec<&str> = input.split_whitespace().collect();
     let mut task = Task {
         done: false,
@@ -52,7 +52,7 @@ pub fn parse_smart_add(input: &str, today: NaiveDate) -> Result<Task, SmartAddEr
             _ => None,
         } {
             task.priority = p;
-        } else if let Some(tag) = tok.strip_prefix('#').filter(|t| !t.is_empty()) {
+        } else if let Some(tag) = tag_of(tok) {
             task.tags.push(tag.into());
         } else {
             title.push(tok);
@@ -85,6 +85,13 @@ mod tests {
         let t = parse_smart_add("請求書を送る !1 ^2026-12-15 #経理", today()).unwrap();
         assert_eq!((t.title.as_str(), t.priority, t.due), ("請求書を送る", Priority::P1, Some(d(2026, 12, 15))));
         assert_eq!(t.tags, vec!["経理"]);
+    }
+
+    #[test]
+    fn numeric_hash_stays_in_title() {
+        let t = parse_smart_add("Issue #12 を直す #dev", today()).unwrap();
+        assert_eq!(t.title, "Issue #12 を直す");
+        assert_eq!(t.tags, vec!["dev"]);
     }
 
     #[test]
